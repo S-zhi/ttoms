@@ -39,8 +39,8 @@ func (s *Store) CreateProject(rec *ProjectRecord) error {
 		return err
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO projects (project_id, title, status, prompt, slots_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		rec.ProjectID, rec.Title, int32(rec.Status), rec.Prompt, slotsJSON, rec.CreatedAt,
+		`INSERT INTO projects (project_id, title, status, prompt, slots_json, created_at, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.ProjectID, rec.Title, int32(rec.Status), rec.Prompt, slotsJSON, rec.CreatedAt, rec.OwnerID,
 	)
 	return err
 }
@@ -48,7 +48,7 @@ func (s *Store) CreateProject(rec *ProjectRecord) error {
 func (s *Store) GetProject(projectID string) (*ProjectRecord, error) {
 	row := s.db.QueryRow(
 		`SELECT project_id, title, status, prompt, slots_json, created_at, completed_at,
-		        error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version
+		        error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version, COALESCE(owner_id,'')
 		 FROM projects WHERE project_id = ?`, projectID,
 	)
 
@@ -60,7 +60,7 @@ func (s *Store) GetProject(projectID string) (*ProjectRecord, error) {
 	if err := row.Scan(
 		&rec.ProjectID, &rec.Title, &status, &rec.Prompt, &slotsJSON,
 		&rec.CreatedAt, &completedAt, &errorMsg, &resultURL, &shareURL,
-		&rec.TotalSteps, &rec.DurationMs, &rec.Credits, &rec.Archived, &rec.CurVersion,
+		&rec.TotalSteps, &rec.DurationMs, &rec.Credits, &rec.Archived, &rec.CurVersion, &rec.OwnerID,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("project not found: %s", projectID)
@@ -80,9 +80,21 @@ func (s *Store) GetProject(projectID string) (*ProjectRecord, error) {
 	return &rec, nil
 }
 
-func (s *Store) ListProjects(includeArchived bool, cursor string, limit int32) ([]*ProjectRecord, bool, *string, error) {
-	var cursorCreatedAt int64
+func (s *Store) ListProjects(includeArchived bool, ownerID string, cursor string, limit int32) ([]*ProjectRecord, bool, *string, error) {
+	baseQuery := `SELECT project_id, title, status, prompt, slots_json, created_at, completed_at,
+		error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version, COALESCE(owner_id,'')
+		FROM projects WHERE 1=1`
+	var args []interface{}
+
+	if !includeArchived {
+		baseQuery += " AND archived = 0"
+	}
+	if ownerID != "" {
+		baseQuery += " AND owner_id = ?"
+		args = append(args, ownerID)
+	}
 	if cursor != "" {
+		var cursorCreatedAt int64
 		row := s.db.QueryRow(`SELECT created_at FROM projects WHERE project_id = ?`, cursor)
 		if err := row.Scan(&cursorCreatedAt); err != nil {
 			if err == sql.ErrNoRows {
@@ -90,46 +102,13 @@ func (s *Store) ListProjects(includeArchived bool, cursor string, limit int32) (
 			}
 			return nil, false, nil, err
 		}
+		baseQuery += " AND created_at <= ?"
+		args = append(args, cursorCreatedAt)
 	}
+	baseQuery += " ORDER BY created_at DESC LIMIT ?"
+	args = append(args, limit+1)
 
-	var rows *sql.Rows
-	var err error
-	if !includeArchived {
-		if cursor == "" {
-			rows, err = s.db.Query(
-				`SELECT project_id, title, status, prompt, slots_json, created_at, completed_at,
-				        error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version
-				 FROM projects WHERE archived = 0
-				 ORDER BY created_at DESC LIMIT ?`,
-				limit+1,
-			)
-		} else {
-			rows, err = s.db.Query(
-				`SELECT project_id, title, status, prompt, slots_json, created_at, completed_at,
-				        error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version
-				 FROM projects WHERE archived = 0 AND created_at <= ?
-				 ORDER BY created_at DESC LIMIT ?`,
-				cursorCreatedAt, limit+1,
-			)
-		}
-	} else {
-		if cursor == "" {
-			rows, err = s.db.Query(
-				`SELECT project_id, title, status, prompt, slots_json, created_at, completed_at,
-				        error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version
-				 FROM projects ORDER BY created_at DESC LIMIT ?`,
-				limit+1,
-			)
-		} else {
-			rows, err = s.db.Query(
-				`SELECT project_id, title, status, prompt, slots_json, created_at, completed_at,
-				        error_msg, result_url, share_url, total_steps, duration_ms, credits, archived, cur_version
-				 FROM projects WHERE created_at <= ?
-				 ORDER BY created_at DESC LIMIT ?`,
-				cursorCreatedAt, limit+1,
-			)
-		}
-	}
+	rows, err := s.db.Query(baseQuery, args...)
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -145,7 +124,7 @@ func (s *Store) ListProjects(includeArchived bool, cursor string, limit int32) (
 		if err := rows.Scan(
 			&rec.ProjectID, &rec.Title, &status, &rec.Prompt, &slotsJSON,
 			&rec.CreatedAt, &completedAt, &errorMsg, &resultURL, &shareURL,
-			&rec.TotalSteps, &rec.DurationMs, &rec.Credits, &rec.Archived, &rec.CurVersion,
+			&rec.TotalSteps, &rec.DurationMs, &rec.Credits, &rec.Archived, &rec.CurVersion, &rec.OwnerID,
 		); err != nil {
 			return nil, false, nil, err
 		}
@@ -385,6 +364,19 @@ func (s *Store) SaveVersionCode(versionID, tag, code string) error {
 		`INSERT INTO version_codes (version_id, version_tag, code_content, created_at) VALUES (?, ?, ?, ?)
 		 ON DUPLICATE KEY UPDATE version_tag = VALUES(version_tag), code_content = VALUES(code_content), created_at = VALUES(created_at)`,
 		versionID, tag, code, now,
+	)
+	if err != nil {
+		return err
+	}
+
+	projectID := versionID
+	if idx := len(versionID) - 3; idx > 0 && versionID[idx:] == "_v1" {
+		projectID = versionID[:idx]
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO project_versions (version_id, project_id, version_tag, status, created_at) VALUES (?, ?, ?, ?, ?)
+		 ON DUPLICATE KEY UPDATE version_tag = VALUES(version_tag)`,
+		versionID, projectID, tag, 1, now,
 	)
 	return err
 }

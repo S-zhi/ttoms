@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"btoms/auth"
 	"btoms/engine"
 	types "btoms/kitex_gen/ttoms/types"
 )
@@ -33,7 +34,8 @@ func (s *TtomsServiceImpl) CreateProject(ctx context.Context, req *types.CreateP
 		}, nil
 	}
 
-	return s.engine.CreateAndRun(ctx, prompt, req.GetSlots())
+	ownerID := auth.GetUserID(ctx)
+	return s.engine.CreateAndRun(ctx, prompt, req.GetSlots(), ownerID)
 }
 
 // GetProject implements the TtomsServiceImpl interface.
@@ -43,7 +45,7 @@ func (s *TtomsServiceImpl) GetProject(ctx context.Context, projectId string) (re
 
 // ListProjects implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) ListProjects(ctx context.Context, req *types.ProjectListRequest) (resp *types.ProjectListResponse, err error) {
-	return s.engine.ListProjects(req)
+	return s.engine.ListProjects(req, auth.GetUserID(ctx))
 }
 
 // UpdateProject implements the TtomsServiceImpl interface.

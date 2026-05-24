@@ -27,6 +27,7 @@ type ProjectRecord struct {
 	Archived    bool
 	Versions    []*types.VersionEntry
 	CurVersion  string
+	OwnerID     string
 }
 
 type VersionCodeRecord struct {
@@ -54,7 +55,7 @@ func (e *Engine) EventBus() *EventBus {
 	return e.eventBus
 }
 
-func (e *Engine) CreateAndRun(ctx context.Context, prompt string, slots *types.ProjectSlots) (*types.CreateProjectResponse, error) {
+func (e *Engine) CreateAndRun(ctx context.Context, prompt string, slots *types.ProjectSlots, ownerID string) (*types.CreateProjectResponse, error) {
 	projectID := uuid.New().String()
 
 	title := extractTitle(prompt)
@@ -67,6 +68,7 @@ func (e *Engine) CreateAndRun(ctx context.Context, prompt string, slots *types.P
 		Prompt:    prompt,
 		Slots:     slots,
 		CreatedAt: now,
+		OwnerID:   ownerID,
 	}
 	if err := e.store.CreateProject(rec); err != nil {
 		return nil, fmt.Errorf("create project: %w", err)
@@ -99,7 +101,7 @@ func (e *Engine) CreateAndRun(ctx context.Context, prompt string, slots *types.P
 		EventBus:  e.eventBus,
 	})
 
-	pipeline := NewPipeline(projectID, e.eventBus, react, e.store)
+	pipeline := NewPipeline(projectID, e.eventBus, react, e.store, e.model)
 
 	if err := e.store.UpdateProjectStatusRunning(projectID); err != nil {
 		return nil, fmt.Errorf("update status: %w", err)
@@ -204,13 +206,13 @@ func extractTitle(prompt string) string {
 	return title
 }
 
-func (e *Engine) ListProjects(req *types.ProjectListRequest) (*types.ProjectListResponse, error) {
+func (e *Engine) ListProjects(req *types.ProjectListRequest, ownerID string) (*types.ProjectListResponse, error) {
 	limit := req.GetLimit()
 	if limit <= 0 {
 		limit = 20
 	}
 
-	records, hasMore, nextCursor, err := e.store.ListProjects(false, req.GetCursor(), limit)
+	records, hasMore, nextCursor, err := e.store.ListProjects(false, ownerID, req.GetCursor(), limit)
 	if err != nil {
 		return nil, err
 	}

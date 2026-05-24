@@ -32,7 +32,7 @@ func TestEngineCreateAndRun(t *testing.T) {
 
 	resp, err := eng.CreateAndRun(ctx, "展示快速排序算法流程", &types.ProjectSlots{
 		AlgorithmType: stringPtr("quicksort"),
-	})
+	}, "test_user")
 	if err != nil {
 		t.Fatalf("CreateAndRun failed: %v", err)
 	}

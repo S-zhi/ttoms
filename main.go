@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"btoms/auth"
 	"btoms/engine"
 	service "btoms/kitex_gen/ttoms/service/ttomsservice"
 
@@ -65,6 +66,14 @@ func main() {
 
 	mux := http.NewServeMux()
 
+	userStore, err := auth.NewUserStore(cfg.MySQL.DSN)
+	if err != nil {
+		log.Fatalf("connect user db failed: %v", err)
+	}
+	authHandler := auth.NewHandler(userStore)
+	authHandler.RegisterRoutes(mux)
+	kitexlog.Info("Auth routes registered")
+
 	handler.registerREST(mux)
 
 	mux.HandleFunc("GET /api/project/{id}/stream", handler.handleSSE)
@@ -84,7 +93,7 @@ func main() {
 
 	httpSrv := &http.Server{
 		Addr:    cfg.Server.HTTPPort,
-		Handler: mux,
+		Handler: auth.Middleware(mux),
 	}
 
 	go func() {
