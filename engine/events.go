@@ -16,6 +16,7 @@ const (
 	StageLayout     StageName = "layout"
 	StageCode       StageName = "code"
 	StageCheck      StageName = "check"
+	StageModify     StageName = "modify"
 )
 
 const maxBufferedEvents = 50
@@ -124,6 +125,12 @@ func (eb *EventBus) Unsubscribe(projectID string) {
 		close(ch)
 		delete(eb.stepChs, projectID)
 	}
+}
+
+func (eb *EventBus) ResetBuffer(projectID string) {
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+	delete(eb.buffers, projectID)
 }
 
 func (eb *EventBus) Emit(event PipelineEvent) {

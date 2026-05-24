@@ -14,12 +14,13 @@ import (
 
 // TtomsServiceImpl implements the last service interface defined in the IDL.
 type TtomsServiceImpl struct {
-	engine *engine.Engine
+	engine    *engine.Engine
+	userStore *auth.UserStore
 }
 
 // NewTtomsServiceImpl creates a new handler with the given engine
-func NewTtomsServiceImpl(eng *engine.Engine) *TtomsServiceImpl {
-	return &TtomsServiceImpl{engine: eng}
+func NewTtomsServiceImpl(eng *engine.Engine, us *auth.UserStore) *TtomsServiceImpl {
+	return &TtomsServiceImpl{engine: eng, userStore: us}
 }
 
 // CreateProject 创建项目并启动编排流水线
@@ -35,7 +36,7 @@ func (s *TtomsServiceImpl) CreateProject(ctx context.Context, req *types.CreateP
 	}
 
 	ownerID := auth.GetUserID(ctx)
-	return s.engine.CreateAndRun(ctx, prompt, req.GetSlots(), ownerID)
+	return s.engine.CreateAndRun(ctx, prompt, req.GetSlots(), ownerID, req.GetDeepThink())
 }
 
 // GetProject implements the TtomsServiceImpl interface.
@@ -106,6 +107,12 @@ func (s *TtomsServiceImpl) UpdateBYOKConfig(ctx context.Context, config *types.B
 // ValidateAPIKey implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) ValidateAPIKey(ctx context.Context, req *types.ValidateAPIKeyRequest) (resp *types.ValidateAPIKeyResponse, err error) {
 	return s.engine.ValidateAPIKey(req), nil
+}
+
+// ModifyProject handles iterative code modification
+func (s *TtomsServiceImpl) ModifyProject(ctx context.Context, projectID, instruction, _ string) error {
+	ownerID := auth.GetUserID(ctx)
+	return s.engine.ModifyProject(ctx, projectID, instruction, ownerID)
 }
 
 // GetTokenUsage implements the TtomsServiceImpl interface.

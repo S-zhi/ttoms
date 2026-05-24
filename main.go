@@ -14,9 +14,9 @@ import (
 	"btoms/engine"
 	service "btoms/kitex_gen/ttoms/service/ttomsservice"
 
+	kitexlog "github.com/cloudwego/kitex/pkg/klog"
 	"github.com/cloudwego/kitex/pkg/rpcinfo"
 	"github.com/cloudwego/kitex/server"
-	kitexlog "github.com/cloudwego/kitex/pkg/klog"
 )
 
 func main() {
@@ -41,8 +41,18 @@ func main() {
 		kitexlog.Info("DeepSeek API key not configured, using MockChatModel")
 	}
 
+	mux := http.NewServeMux()
+
+	userStore, err := auth.NewUserStore(cfg.MySQL.DSN)
+	if err != nil {
+		log.Fatalf("connect user db failed: %v", err)
+	}
+	if err := userStore.SeedDefault(); err != nil {
+		log.Fatalf("seed default data failed: %v", err)
+	}
+
 	eng := engine.NewEngine(model, dbStore)
-	handler := NewTtomsServiceImpl(eng)
+	handler := NewTtomsServiceImpl(eng, userStore)
 
 	addr, err := net.ResolveTCPAddr("tcp", cfg.Server.KitexPort)
 	if err != nil {
@@ -64,12 +74,6 @@ func main() {
 		}
 	}()
 
-	mux := http.NewServeMux()
-
-	userStore, err := auth.NewUserStore(cfg.MySQL.DSN)
-	if err != nil {
-		log.Fatalf("connect user db failed: %v", err)
-	}
 	authHandler := auth.NewHandler(userStore)
 	authHandler.RegisterRoutes(mux)
 	kitexlog.Info("Auth routes registered")
@@ -85,6 +89,7 @@ func main() {
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 			w.Write([]byte(indexHTML))
 			return
 		}

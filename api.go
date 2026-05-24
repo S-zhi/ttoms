@@ -23,6 +23,8 @@ func (s *TtomsServiceImpl) registerREST(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/user/byok", s.restGetBYOKConfig)
 	mux.HandleFunc("PUT /api/user/byok", s.restUpdateBYOKConfig)
 	mux.HandleFunc("POST /api/llm/validate", s.restValidateAPIKey)
+	mux.HandleFunc("POST /api/project/{id}/config", s.restSubmitConfig)
+	mux.HandleFunc("POST /api/project/{id}/modify", s.restModifyProject)
 	mux.HandleFunc("GET /api/user/token-usage", s.restGetTokenUsage)
 }
 
@@ -285,4 +287,45 @@ func (s *TtomsServiceImpl) restGetTokenUsage(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, resp)
+}
+
+func (s *TtomsServiceImpl) restSubmitConfig(w http.ResponseWriter, r *http.Request) {
+	if corsPreflight(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	var config map[string]interface{}
+	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if err := s.engine.SubmitUserConfig(id, config); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+func (s *TtomsServiceImpl) restModifyProject(w http.ResponseWriter, r *http.Request) {
+	if corsPreflight(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	var req struct {
+		Instruction string `json:"instruction"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Instruction == "" {
+		writeError(w, http.StatusBadRequest, "instruction is required")
+		return
+	}
+	ownerID := "" // owner check inside engine
+	if err := s.ModifyProject(r.Context(), id, req.Instruction, ownerID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"})
 }

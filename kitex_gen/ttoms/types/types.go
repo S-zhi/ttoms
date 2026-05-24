@@ -1800,8 +1800,9 @@ var fieldIDToName_CodeContentResponse = map[int16]string{
 }
 
 type CreateProjectRequest struct {
-	Prompt string        `thrift:"prompt,1,required" frugal:"1,required,string" json:"prompt"`
-	Slots  *ProjectSlots `thrift:"slots,2,optional" frugal:"2,optional,ProjectSlots" json:"slots,omitempty"`
+	Prompt    string        `thrift:"prompt,1,required" frugal:"1,required,string" json:"prompt"`
+	Slots     *ProjectSlots `thrift:"slots,2,optional" frugal:"2,optional,ProjectSlots" json:"slots,omitempty"`
+	DeepThink bool          `thrift:"deep_think,3,optional" frugal:"3,optional,bool" json:"deep_think,omitempty"`
 }
 
 func NewCreateProjectRequest() *CreateProjectRequest {
@@ -1828,6 +1829,12 @@ func (p *CreateProjectRequest) SetPrompt(val string) {
 }
 func (p *CreateProjectRequest) SetSlots(val *ProjectSlots) {
 	p.Slots = val
+}
+func (p *CreateProjectRequest) GetDeepThink() (v bool) {
+	return p.DeepThink
+}
+func (p *CreateProjectRequest) SetDeepThink(val bool) {
+	p.DeepThink = val
 }
 
 func (p *CreateProjectRequest) IsSetSlots() bool {

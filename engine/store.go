@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	types "btoms/kitex_gen/ttoms/types"
@@ -26,7 +27,99 @@ func NewStore(dsn string) (*Store, error) {
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("ping db: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	if err := s.ExecuteSchema(); err != nil {
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Store) ExecuteSchema() error {
+	_, err := s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS projects (
+			project_id   VARCHAR(128) NOT NULL PRIMARY KEY,
+			title        VARCHAR(512) NOT NULL DEFAULT '',
+			status       INT NOT NULL DEFAULT 0,
+			prompt       TEXT,
+			slots_json   LONGTEXT,
+			created_at   BIGINT NOT NULL,
+			completed_at BIGINT DEFAULT NULL,
+			result_url   VARCHAR(1024) DEFAULT '',
+			share_url    VARCHAR(1024) DEFAULT '',
+			error_msg    TEXT,
+			total_steps  INT DEFAULT 0,
+			duration_ms  INT DEFAULT 0,
+			credits      INT DEFAULT 0,
+			archived     TINYINT DEFAULT 0,
+			cur_version  VARCHAR(64) DEFAULT 'v1',
+			owner_id     VARCHAR(128) DEFAULT ''
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create projects: %w", err)
+	}
+
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS project_versions (
+			version_id  VARCHAR(128) NOT NULL PRIMARY KEY,
+			project_id  VARCHAR(36) NOT NULL,
+			version_tag VARCHAR(64) NOT NULL DEFAULT 'v1',
+			parent_ver  VARCHAR(64) DEFAULT NULL,
+			status      INT NOT NULL DEFAULT 0,
+			error_log   TEXT,
+			token_usage INT NOT NULL DEFAULT 0,
+			code_length INT NOT NULL DEFAULT 0,
+			created_at  BIGINT NOT NULL DEFAULT 0,
+			INDEX idx_pv_project (project_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create project_versions: %w", err)
+	}
+
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS version_codes (
+			version_id   VARCHAR(128) NOT NULL PRIMARY KEY,
+			version_tag  VARCHAR(64) NOT NULL DEFAULT '',
+			code_content LONGTEXT NOT NULL,
+			created_at   BIGINT NOT NULL DEFAULT 0
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create version_codes: %w", err)
+	}
+
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS conversations (
+			session_id   VARCHAR(128) NOT NULL,
+			project_id   VARCHAR(128) NOT NULL,
+			role         VARCHAR(32) NOT NULL,
+			content      LONGTEXT,
+			slot_context TEXT,
+			timestamp    BIGINT NOT NULL,
+			INDEX idx_conv_project (project_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create conversations: %w", err)
+	}
+
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS byok_config (
+			id              INT NOT NULL DEFAULT 1 PRIMARY KEY,
+			provider        VARCHAR(32) NOT NULL DEFAULT 'openai',
+			api_key_masked  VARCHAR(128) DEFAULT NULL,
+			base_url        VARCHAR(256) DEFAULT NULL,
+			model_override  VARCHAR(64) DEFAULT NULL,
+			enabled         TINYINT DEFAULT 0,
+			updated_at      BIGINT DEFAULT NULL
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create byok_config: %w", err)
+	}
+
+	return nil
 }
 
 func (s *Store) DB() *sql.DB { return s.db }
@@ -370,13 +463,29 @@ func (s *Store) SaveVersionCode(versionID, tag, code string) error {
 	}
 
 	projectID := versionID
-	if idx := len(versionID) - 3; idx > 0 && versionID[idx:] == "_v1" {
+	if idx := strings.LastIndex(versionID, "_v"); idx > 0 {
 		projectID = versionID[:idx]
 	}
 	_, err = s.db.Exec(
 		`INSERT INTO project_versions (version_id, project_id, version_tag, status, created_at) VALUES (?, ?, ?, ?, ?)
-		 ON DUPLICATE KEY UPDATE version_tag = VALUES(version_tag)`,
+		 ON DUPLICATE KEY UPDATE version_tag = VALUES(version_tag), status = VALUES(status)`,
 		versionID, projectID, tag, 1, now,
+	)
+	return err
+}
+
+func (s *Store) UpdateVersionStatus(projectID string, status int) error {
+	_, err := s.db.Exec(
+		`UPDATE project_versions SET status = ? WHERE project_id = ? ORDER BY created_at DESC LIMIT 1`,
+		status, projectID,
+	)
+	return err
+}
+
+func (s *Store) UpdateVersionStatusByID(versionID string, status int) error {
+	_, err := s.db.Exec(
+		`UPDATE project_versions SET status = ? WHERE version_id = ?`,
+		status, versionID,
 	)
 	return err
 }

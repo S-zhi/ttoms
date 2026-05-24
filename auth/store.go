@@ -120,3 +120,135 @@ func (s *UserStore) ValidateAndUseInviteCode(code string, userID string) error {
 	)
 	return err
 }
+
+func (s *UserStore) ExecuteSchema() error {
+	_, err := s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS users (
+			user_id       VARCHAR(64)  NOT NULL PRIMARY KEY,
+			email         VARCHAR(255) NOT NULL,
+			password_hash VARCHAR(255) NOT NULL,
+			display_name  VARCHAR(128) NOT NULL DEFAULT '',
+			role          VARCHAR(32)  NOT NULL DEFAULT 'user',
+			status        TINYINT      NOT NULL DEFAULT 1,
+			credits       INT          NOT NULL DEFAULT 100,
+			created_at    BIGINT       NOT NULL,
+			updated_at    BIGINT       NOT NULL,
+			UNIQUE KEY uk_email (email)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create users table: %w", err)
+	}
+
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS refresh_tokens (
+			id           BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			token_hash   VARCHAR(128) NOT NULL,
+			user_id      VARCHAR(64)  NOT NULL,
+			revoked      TINYINT      NOT NULL DEFAULT 0,
+			expires_at   BIGINT       NOT NULL,
+			created_at   BIGINT       NOT NULL,
+			UNIQUE KEY uk_token_hash (token_hash),
+			INDEX idx_user_id (user_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create refresh_tokens table: %w", err)
+	}
+
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS invite_codes (
+			id         BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			code       VARCHAR(64)  NOT NULL,
+			used_by    VARCHAR(64)  DEFAULT NULL,
+			used_at    BIGINT       DEFAULT NULL,
+			created_at BIGINT       NOT NULL,
+			UNIQUE KEY uk_code (code)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+	`)
+	if err != nil {
+		return fmt.Errorf("create invite_codes table: %w", err)
+	}
+
+	return nil
+}
+
+func (s *UserStore) SeedDefault() error {
+	if err := s.ExecuteSchema(); err != nil {
+		return err
+	}
+
+	now := time.Now().Unix()
+	hash, err := HashPassword("admin123")
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+
+	_, err = s.db.Exec(
+		`INSERT INTO users (user_id, email, password_hash, display_name, role, status, credits, created_at, updated_at)
+		 VALUES (?, ?, ?, 'Admin', 'admin', 1, 999999, ?, ?)
+		 ON DUPLICATE KEY UPDATE
+		   password_hash = VALUES(password_hash),
+		   role          = 'admin',
+		   status        = 1,
+		   credits       = 999999,
+		   updated_at    = VALUES(updated_at)`,
+		"seed-admin-001", "admin@btoms.com", hash, now, now,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert admin: %w", err)
+	}
+
+	codes := []string{"BTMS-ADMIN-2026", "BTMS-DEMO-2026", "BTMS-DEV-2026"}
+	for _, c := range codes {
+		_, err = s.db.Exec(
+			`INSERT IGNORE INTO invite_codes (code, created_at) VALUES (?, ?)`,
+			c, now,
+		)
+		if err != nil {
+			return fmt.Errorf("insert invite code %s: %w", c, err)
+		}
+	}
+
+	testAccounts := []struct {
+		userID   string
+		email    string
+		password string
+		name     string
+		role     string
+		credits  int
+	}{
+		{"seed-admin-002", "demo@btoms.dev", "demo123", "Demo Admin", "admin", 999999},
+		{"seed-user-001", "user1@btoms.com", "user123", "User One", "user", 5},
+		{"seed-user-002", "user2@btoms.com", "user123", "User Two", "user", 5},
+	}
+	for _, a := range testAccounts {
+		hash, err2 := HashPassword(a.password)
+		if err2 != nil {
+			return fmt.Errorf("hash password for %s: %w", a.email, err2)
+		}
+		_, err2 = s.db.Exec(
+			`INSERT INTO users (user_id, email, password_hash, display_name, role, status, credits, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+			 ON DUPLICATE KEY UPDATE credits=VALUES(credits), role=VALUES(role), password_hash=VALUES(password_hash), status=1`,
+			a.userID, a.email, hash, a.name, a.role, a.credits, now, now,
+		)
+		if err2 != nil {
+			return fmt.Errorf("insert user %s: %w", a.email, err2)
+		}
+	}
+
+	return nil
+}
+
+func (s *UserStore) DeductCredit(userID string) (bool, error) {
+	result, err := s.db.Exec(
+		`UPDATE users SET credits = credits - 1, updated_at = ? WHERE user_id = ? AND credits > 0`,
+		time.Now().Unix(), userID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := result.RowsAffected()
+	return n > 0, nil
+}

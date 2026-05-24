@@ -13,24 +13,33 @@ import (
 
 // Pipeline 多阶段流水线：Understand → Define → Layout → Code → Check
 type Pipeline struct {
-	projectID string
-	eventBus  *EventBus
-	react     *ReActAgent
-	store     *Store
-	model     ChatModel
-	slots     map[string]interface{}
-	prompt    string
+	projectID  string
+	eventBus   *EventBus
+	react      *ReActAgent
+	store      *Store
+	model      ChatModel
+	slots      map[string]interface{}
+	prompt     string
+	configCh   chan struct{}
+	configData map[string]interface{}
 }
 
 func NewPipeline(projectID string, eventBus *EventBus, react *ReActAgent, store *Store, model ChatModel) *Pipeline {
 	return &Pipeline{
-		projectID: projectID,
-		eventBus:  eventBus,
-		react:     react,
-		store:     store,
-		model:     model,
-		slots:     make(map[string]interface{}),
+		projectID:  projectID,
+		eventBus:   eventBus,
+		react:      react,
+		store:      store,
+		model:      model,
+		slots:      make(map[string]interface{}),
+		configCh:   make(chan struct{}),
+		configData: make(map[string]interface{}),
 	}
+}
+
+func (p *Pipeline) SubmitConfig(data map[string]interface{}) {
+	p.configData = data
+	close(p.configCh)
 }
 
 func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
@@ -61,20 +70,15 @@ func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
 	p.emitStage(StageUnderstand, types.AgentStatus_AGENT_SUCCEEDED, result)
 	p.saveConversation("assistant", result)
 
-	result, err = p.runStage(ctx, StageDefine, "定义图结构", p.defineGraph)
-	if err != nil {
-		p.emitStage(StageDefine, types.AgentStatus_AGENT_FAILED, err.Error())
-		return "", err
-	}
-	p.emitStage(StageDefine, types.AgentStatus_AGENT_SUCCEEDED, result)
-	p.saveConversation("assistant", "[图结构] "+result)
+	p.emitStage("needs_input", types.AgentStatus_AGENT_SUCCEEDED, result)
 
-	result, err = p.runStage(ctx, StageLayout, "计算布局", p.calculateLayout)
-	if err != nil {
-		p.emitStage(StageLayout, types.AgentStatus_AGENT_FAILED, err.Error())
-		return "", err
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-p.configCh:
 	}
-	p.emitStage(StageLayout, types.AgentStatus_AGENT_SUCCEEDED, result)
+
+	p.emitStage("user_config", types.AgentStatus_AGENT_SUCCEEDED, "用户已确认配置")
 
 	result, err = p.runStage(ctx, StageCode, "生成可视化代码", p.generateCode)
 	if err != nil {
@@ -90,10 +94,14 @@ func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
 			"v1",
 			result,
 		)
+		_ = p.store.UpdateVersionStatus(p.projectID, 2)
 	}
 
 	result, err = p.runStage(ctx, StageCheck, "质量校验", p.validateCode)
 	if err != nil {
+		if p.store != nil {
+			_ = p.store.UpdateVersionStatus(p.projectID, 3)
+		}
 		p.emitStage(StageCheck, types.AgentStatus_AGENT_FAILED, err.Error())
 		return "", err
 	}
