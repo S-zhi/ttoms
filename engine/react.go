@@ -15,8 +15,10 @@ type ChatModel interface {
 
 // Message 对应 Eino schema.Message
 type Message struct {
-	Role    string // "system" / "user" / "assistant" / "tool"
-	Content string
+	Role       string     // "system" / "user" / "assistant" / "tool"
+	Content    string
+	ToolCalls  []ToolCall // 仅 assistant 角色携带
+	ToolCallID string     // 仅 tool 角色携带
 }
 
 // ModelResponse LLM 响应
@@ -105,6 +107,10 @@ func (r *ReActAgent) Run(ctx context.Context, userInput string) (string, error) 
 			tool, ok := r.tools[tc.Name]
 			if !ok {
 				r.emitThought(fmt.Sprintf("未知工具 %s，已跳过", tc.Name))
+				messages = append(messages, Message{
+					Role:    "tool",
+					Content: fmt.Sprintf("error: unknown tool %s", tc.Name),
+				})
 				continue
 			}
 
@@ -118,8 +124,8 @@ func (r *ReActAgent) Run(ctx context.Context, userInput string) (string, error) 
 			}
 
 			messages = append(messages,
-				Message{Role: "assistant", Content: fmt.Sprintf("正在调用工具 %s(%s)", tc.Name, tc.Input)},
-				Message{Role: "tool", Content: result},
+				Message{Role: "assistant", ToolCalls: resp.ToolCalls},
+				Message{Role: "tool", Content: result, ToolCallID: tc.ID},
 			)
 		}
 	}
@@ -130,16 +136,6 @@ func (r *ReActAgent) Run(ctx context.Context, userInput string) (string, error) 
 func (r *ReActAgent) buildSystemPrompt() string {
 	b := &strings.Builder{}
 	b.WriteString(r.systemMsg)
-	b.WriteString("\n\n---\n\n")
-	b.WriteString("你可以使用以下工具完成用户请求。每次回复只能调用一个工具。\n\n")
-	b.WriteString("## 可用工具\n\n")
-	for _, t := range r.tools {
-		fmt.Fprintf(b, "**%s**: %s\n\n", t.Name(), t.Description())
-	}
-	b.WriteString("## 格式要求\n\n")
-	b.WriteString("当需要调用工具时，严格使用以下 JSON 格式:\n")
-	b.WriteString(`{"tool": "工具名", "input": "参数"}`)
-	b.WriteString("\n\n当任务完成时，直接返回总结文本。")
 	return b.String()
 }
 

@@ -6,9 +6,17 @@ import (
 	"time"
 
 	types "btoms/kitex_gen/ttoms/types"
+
+	_ "github.com/go-sql-driver/mysql"
 )
 
 func TestEngineCreateAndRun(t *testing.T) {
+	store, err := NewStore("root:btoms123@tcp(127.0.0.1:3306)/btoms?charset=utf8mb4&parseTime=true&loc=Local")
+	if err != nil {
+		t.Skipf("MySQL not available, skipping integration test: %v", err)
+	}
+	defer store.Close()
+
 	model := NewMockChatModel([]Tool{
 		&AnalyzePromptTool{},
 		&CheckSlotsTool{},
@@ -17,7 +25,7 @@ func TestEngineCreateAndRun(t *testing.T) {
 		&GenerateCodeTool{},
 		&ValidateCodeTool{},
 	})
-	eng := NewEngine(model)
+	eng := NewEngine(model, store)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -15,6 +15,7 @@ type Tool interface {
 
 // ToolCall 表示 REACT agent 决定调用某个工具
 type ToolCall struct {
+	ID    string
 	Name  string
 	Input string
 }

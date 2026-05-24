@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// MockChatModel 简单的本地 ChatModel 实现，用于演示和测试。
-// 生产环境请替换为 Eino 的 openai.NewChatModel 或其他真实 LLM。
 type MockChatModel struct {
 	Tools []Tool
 }
@@ -33,7 +31,7 @@ func (m *MockChatModel) Generate(ctx context.Context, messages []Message) (*Mode
 					if m.hasToolCall(messages, "generate_visualization_code") {
 						if m.hasToolCall(messages, "validate_code") {
 							return &ModelResponse{
-								Content: "所有阶段已完成：意图分析 → 槽位检查 → 默认值填充 → 标题生成 → 代码生成 → 质量校验。项目准备就绪。",
+								Content: "所有阶段已完成。",
 							}, nil
 						}
 						return m.makeToolCall("validate_code", "{}"), nil
@@ -48,11 +46,7 @@ func (m *MockChatModel) Generate(ctx context.Context, messages []Message) (*Mode
 	}
 
 	if lastMsg.Role == "user" {
-		for _, t := range m.Tools {
-			if t.Name() == "analyze_prompt" {
-				return m.makeToolCall(t.Name(), lastMsg.Content), nil
-			}
-		}
+		return m.makeToolCall("analyze_prompt", lastMsg.Content), nil
 	}
 
 	return nil, fmt.Errorf("mock: 无法决定下一步")
@@ -78,14 +72,21 @@ func (m *MockChatModel) Stream(ctx context.Context, messages []Message) (<-chan 
 
 func (m *MockChatModel) makeToolCall(name, input string) *ModelResponse {
 	return &ModelResponse{
-		ToolCalls: []ToolCall{{Name: name, Input: input}},
+		ToolCalls: []ToolCall{{ID: name + "_1", Name: name, Input: input}},
 	}
 }
 
 func (m *MockChatModel) hasToolCall(messages []Message, name string) bool {
 	for _, msg := range messages {
-		if msg.Role == "assistant" && strings.Contains(msg.Content, name) {
-			return true
+		if msg.Role == "assistant" {
+			if strings.Contains(msg.Content, name) {
+				return true
+			}
+			for _, tc := range msg.ToolCalls {
+				if tc.Name == name {
+					return true
+				}
+			}
 		}
 		if msg.Role == "tool" {
 			return true
@@ -107,6 +108,13 @@ func (m *MockChatModel) allToolsUsed(messages []Message) bool {
 					usedTools++
 					delete(toolSet, name)
 					break
+				}
+				for _, tc := range msg.ToolCalls {
+					if tc.Name == name {
+						usedTools++
+						delete(toolSet, name)
+						break
+					}
 				}
 			}
 		}

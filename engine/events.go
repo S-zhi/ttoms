@@ -7,7 +7,6 @@ import (
 	types "btoms/kitex_gen/ttoms/types"
 )
 
-// StageName 表示流水线中的一个阶段
 type StageName string
 
 const (
@@ -19,62 +18,101 @@ const (
 	StageCheck      StageName = "check"
 )
 
-// StepEvent 描述 REACT 循环中的单步事件（思考/调用工具/观察结果）
+const maxBufferedEvents = 50
+
 type StepEvent struct {
 	AgentName  string
 	StepID     string
-	Phase      string // "thought" / "tool_call" / "observation"
-	Content    string // 人类可读的描述
-	ToolName   string // 工具名 (仅 tool_call phase)
-	ToolInput  string // 工具输入 (仅 tool_call phase)
-	ToolOutput string // 工具输出 (仅 observation phase)
+	Phase      string
+	Content    string
+	ToolName   string
+	ToolInput  string
+	ToolOutput string
 	Timestamp  int64
 }
 
-// PipelineEvent 描述流水线阶段转换事件
 type PipelineEvent struct {
-	ProjectID    string
-	Stage        StageName
-	Status       types.AgentStatus
-	Message      string
-	AgentStep    *types.AgentStep
-	Timestamp    int64
-	Error        error
+	ProjectID string
+	Stage     StageName
+	Status    types.AgentStatus
+	Message   string
+	AgentStep *types.AgentStep
+	Timestamp int64
+	Error     error
 }
 
-// EventBus 广播引擎内部事件给所有订阅者
+type projectBuffers struct {
+	pipeBuf []PipelineEvent
+	stepBuf []StepEvent
+}
+
 type EventBus struct {
-	mu          sync.RWMutex
+	mu          sync.Mutex
 	subscribers map[string]chan PipelineEvent
 	stepChs     map[string]chan StepEvent
+	buffers     map[string]*projectBuffers
 }
 
 func NewEventBus() *EventBus {
 	return &EventBus{
 		subscribers: make(map[string]chan PipelineEvent),
 		stepChs:     make(map[string]chan StepEvent),
+		buffers:     make(map[string]*projectBuffers),
 	}
 }
 
-// Subscribe 订阅项目的流水线事件
 func (eb *EventBus) Subscribe(projectID string) <-chan PipelineEvent {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
+
 	ch := make(chan PipelineEvent, 64)
 	eb.subscribers[projectID] = ch
+
+	if buf, ok := eb.buffers[projectID]; ok {
+		batch := make([]PipelineEvent, len(buf.pipeBuf))
+		copy(batch, buf.pipeBuf)
+		go safeReplayPipeline(ch, batch)
+	}
 	return ch
 }
 
-// SubscribeSteps 订阅项目的 REACT 步骤事件
 func (eb *EventBus) SubscribeSteps(projectID string) <-chan StepEvent {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
+
 	ch := make(chan StepEvent, 64)
 	eb.stepChs[projectID] = ch
+
+	if buf, ok := eb.buffers[projectID]; ok {
+		batch := make([]StepEvent, len(buf.stepBuf))
+		copy(batch, buf.stepBuf)
+		go safeReplaySteps(ch, batch)
+	}
 	return ch
 }
 
-// Unsubscribe 取消订阅
+func safeReplayPipeline(ch chan<- PipelineEvent, events []PipelineEvent) {
+	defer func() { recover() }()
+	for _, ev := range events {
+		select {
+		case ch <- ev:
+		default:
+			return
+		}
+	}
+}
+
+func safeReplaySteps(ch chan<- StepEvent, events []StepEvent) {
+	defer func() { recover() }()
+	for _, ev := range events {
+		select {
+		case ch <- ev:
+		default:
+			return
+		}
+	}
+}
+
 func (eb *EventBus) Unsubscribe(projectID string) {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
@@ -88,10 +126,19 @@ func (eb *EventBus) Unsubscribe(projectID string) {
 	}
 }
 
-// Emit 发送流水线事件
 func (eb *EventBus) Emit(event PipelineEvent) {
-	eb.mu.RLock()
-	defer eb.mu.RUnlock()
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+
+	if _, ok := eb.buffers[event.ProjectID]; !ok {
+		eb.buffers[event.ProjectID] = &projectBuffers{}
+	}
+	buf := eb.buffers[event.ProjectID]
+	if len(buf.pipeBuf) >= maxBufferedEvents {
+		buf.pipeBuf = buf.pipeBuf[1:]
+	}
+	buf.pipeBuf = append(buf.pipeBuf, event)
+
 	if ch, ok := eb.subscribers[event.ProjectID]; ok {
 		select {
 		case ch <- event:
@@ -100,10 +147,19 @@ func (eb *EventBus) Emit(event PipelineEvent) {
 	}
 }
 
-// EmitStep 发送 REACT 步骤事件
 func (eb *EventBus) EmitStep(projectID string, ev StepEvent) {
-	eb.mu.RLock()
-	defer eb.mu.RUnlock()
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+
+	if _, ok := eb.buffers[projectID]; !ok {
+		eb.buffers[projectID] = &projectBuffers{}
+	}
+	buf := eb.buffers[projectID]
+	if len(buf.stepBuf) >= maxBufferedEvents {
+		buf.stepBuf = buf.stepBuf[1:]
+	}
+	buf.stepBuf = append(buf.stepBuf, ev)
+
 	if ch, ok := eb.stepChs[projectID]; ok {
 		select {
 		case ch <- ev:
@@ -112,7 +168,6 @@ func (eb *EventBus) EmitStep(projectID string, ev StepEvent) {
 	}
 }
 
-// ToSSEEvent 将 PipelineEvent 转为 SSE 协议事件
 func ToSSEEvent(ev PipelineEvent) *types.SSEEvent {
 	now := time.Now().Unix()
 	sse := &types.SSEEvent{
@@ -142,7 +197,6 @@ func ToSSEEvent(ev PipelineEvent) *types.SSEEvent {
 	return sse
 }
 
-// ToStepSSEEvent 将 StepEvent 转为 SSE 事件
 func StepToSSEEvent(projectID string, ev StepEvent) *types.SSEEvent {
 	now := time.Now().Unix()
 	return &types.SSEEvent{

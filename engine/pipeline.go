@@ -6,6 +6,8 @@ import (
 	"time"
 
 	types "btoms/kitex_gen/ttoms/types"
+
+	"github.com/google/uuid"
 )
 
 // Pipeline 多阶段流水线：Understand → Define → Layout → Code → Check
@@ -13,20 +15,23 @@ type Pipeline struct {
 	projectID string
 	eventBus  *EventBus
 	react     *ReActAgent
+	store     *Store
 	slots     map[string]interface{}
 }
 
-func NewPipeline(projectID string, eventBus *EventBus, react *ReActAgent) *Pipeline {
+func NewPipeline(projectID string, eventBus *EventBus, react *ReActAgent, store *Store) *Pipeline {
 	return &Pipeline{
 		projectID: projectID,
 		eventBus:  eventBus,
 		react:     react,
+		store:     store,
 		slots:     make(map[string]interface{}),
 	}
 }
 
-// Run 按顺序执行所有阶段
 func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
+	p.saveConversation("user", prompt)
+
 	var result string
 	var err error
 
@@ -49,6 +54,7 @@ func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 	p.emitStage(StageUnderstand, types.AgentStatus_AGENT_SUCCEEDED, result)
+	p.saveConversation("assistant", result)
 
 	result, err = p.runStage(ctx, StageDefine, "定义图结构", p.defineGraph)
 	if err != nil {
@@ -56,6 +62,7 @@ func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 	p.emitStage(StageDefine, types.AgentStatus_AGENT_SUCCEEDED, result)
+	p.saveConversation("assistant", "[图结构] "+result)
 
 	result, err = p.runStage(ctx, StageLayout, "计算布局", p.calculateLayout)
 	if err != nil {
@@ -70,6 +77,15 @@ func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 	p.emitStage(StageCode, types.AgentStatus_AGENT_SUCCEEDED, result)
+	p.saveConversation("assistant", "[代码生成] "+result)
+
+	if p.store != nil {
+		_ = p.store.SaveVersionCode(
+			fmt.Sprintf("%s_v1", p.projectID),
+			"v1",
+			"<html><body><h1>D3.js 可视化代码</h1><p>项目 "+p.projectID+"</p></body></html>",
+		)
+	}
 
 	result, err = p.runStage(ctx, StageCheck, "质量校验", p.validateCode)
 	if err != nil {
@@ -77,9 +93,23 @@ func (p *Pipeline) Run(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 	p.emitStage(StageCheck, types.AgentStatus_AGENT_SUCCEEDED, result)
+	p.saveConversation("assistant", "[校验] "+result)
 
 	p.emitComplete()
 	return result, nil
+}
+
+func (p *Pipeline) saveConversation(role, content string) {
+	if p.store == nil {
+		return
+	}
+	_ = p.store.SaveConversation(&types.SessionMessage{
+		SessionId: uuid.New().String(),
+		ProjectId: p.projectID,
+		Role:      role,
+		Content:   content,
+		Timestamp: time.Now().Unix(),
+	})
 }
 
 func (p *Pipeline) runStage(ctx context.Context, stage StageName, name string, fn func() (string, error)) (string, error) {

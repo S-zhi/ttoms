@@ -1,8 +1,12 @@
 # Build output
 output/
+btoms-server.exe
 
 # IDE
 .idea/
+
+# Config with secrets
+config.json
 
 # OS
 .DS_Store

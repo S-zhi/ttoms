@@ -10,30 +10,67 @@ import (
 	"github.com/google/uuid"
 )
 
-// Engine 项目创建引擎，包含 REACT agent + 多阶段 Pipeline + 事件广播
+type ProjectRecord struct {
+	ProjectID   string
+	Title       string
+	Status      types.ProjectStatus
+	Prompt      string
+	Slots       *types.ProjectSlots
+	CreatedAt   int64
+	CompletedAt *int64
+	ErrorMsg    string
+	ResultURL   string
+	ShareURL    string
+	TotalSteps  int32
+	DurationMs  int32
+	Credits     int32
+	Archived    bool
+	Versions    []*types.VersionEntry
+	CurVersion  string
+}
+
+type VersionCodeRecord struct {
+	VersionID   string
+	VersionTag  string
+	CodeContent string
+	CreatedAt   int64
+}
+
 type Engine struct {
 	eventBus *EventBus
 	model    ChatModel
+	store    *Store
 }
 
-// NewEngine 创建引擎实例
-func NewEngine(model ChatModel) *Engine {
+func NewEngine(model ChatModel, store *Store) *Engine {
 	return &Engine{
 		eventBus: NewEventBus(),
 		model:    model,
+		store:    store,
 	}
 }
 
-// EventBus 暴露给外部 (用于 SSE handler 订阅)
 func (e *Engine) EventBus() *EventBus {
 	return e.eventBus
 }
 
-// CreateAndRun 创建项目并异步启动流水线执行
 func (e *Engine) CreateAndRun(ctx context.Context, prompt string, slots *types.ProjectSlots) (*types.CreateProjectResponse, error) {
 	projectID := uuid.New().String()
 
 	title := extractTitle(prompt)
+	now := time.Now().Unix()
+
+	rec := &ProjectRecord{
+		ProjectID: projectID,
+		Title:     title,
+		Status:    types.ProjectStatus_PENDING,
+		Prompt:    prompt,
+		Slots:     slots,
+		CreatedAt: now,
+	}
+	if err := e.store.CreateProject(rec); err != nil {
+		return nil, fmt.Errorf("create project: %w", err)
+	}
 
 	resp := &types.CreateProjectResponse{
 		ProjectId: projectID,
@@ -62,17 +99,71 @@ func (e *Engine) CreateAndRun(ctx context.Context, prompt string, slots *types.P
 		EventBus:  e.eventBus,
 	})
 
-	pipeline := NewPipeline(projectID, e.eventBus, react)
+	pipeline := NewPipeline(projectID, e.eventBus, react, e.store)
+
+	if err := e.store.UpdateProjectStatusRunning(projectID); err != nil {
+		return nil, fmt.Errorf("update status: %w", err)
+	}
 
 	go func() {
 		defer e.eventBus.Unsubscribe(projectID)
-		time.Sleep(100 * time.Millisecond) // 给调用方时间订阅事件
+		time.Sleep(100 * time.Millisecond)
 		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		pipeline.Run(bgCtx, prompt)
+
+		_, runErr := pipeline.Run(bgCtx, prompt)
+
+		if runErr != nil {
+			_ = e.store.UpdateProjectStatus(projectID, types.ProjectStatus_FAILED, runErr.Error())
+		} else {
+			_ = e.store.UpdateProjectStatus(projectID, types.ProjectStatus_SUCCEEDED, "")
+		}
 	}()
 
 	return resp, nil
+}
+
+func (e *Engine) GetProject(projectID string) (*types.ProjectDetail, error) {
+	record, err := e.store.GetProject(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	slots := &types.ProjectSlots{}
+	if record.Slots != nil {
+		slots = record.Slots
+	}
+
+	detail := &types.ProjectDetail{
+		ProjectId: record.ProjectID,
+		Title:     record.Title,
+		Status:    record.Status,
+		Prompt:    record.Prompt,
+		Slots:     slots,
+		CreatedAt: record.CreatedAt,
+	}
+	if record.CompletedAt != nil {
+		detail.CompletedAt = record.CompletedAt
+	}
+	if record.ErrorMsg != "" {
+		detail.ErrorMessage = &record.ErrorMsg
+	}
+	if record.ResultURL != "" {
+		detail.ResultUrl = &record.ResultURL
+	}
+	if record.ShareURL != "" {
+		detail.ShareUrl = &record.ShareURL
+	}
+	if record.TotalSteps > 0 {
+		detail.TotalSteps = &record.TotalSteps
+	}
+	if record.DurationMs > 0 {
+		detail.DurationMs = &record.DurationMs
+	}
+	if record.Credits > 0 {
+		detail.CreditsConsumed = &record.Credits
+	}
+	return detail, nil
 }
 
 func buildTools(projectID string, slots *types.ProjectSlots) []Tool {
@@ -112,3 +203,286 @@ func extractTitle(prompt string) string {
 	title, _ := t.Run(context.Background(), prompt)
 	return title
 }
+
+func (e *Engine) ListProjects(req *types.ProjectListRequest) (*types.ProjectListResponse, error) {
+	limit := req.GetLimit()
+	if limit <= 0 {
+		limit = 20
+	}
+
+	records, hasMore, nextCursor, err := e.store.ListProjects(false, req.GetCursor(), limit)
+	if err != nil {
+		return nil, err
+	}
+
+	var summaries []*types.ProjectSummary
+	for _, rec := range records {
+		summary := &types.ProjectSummary{
+			ProjectId: rec.ProjectID,
+			Title:     rec.Title,
+			Status:    rec.Status,
+			CreatedAt: rec.CreatedAt,
+		}
+		if rec.CompletedAt != nil {
+			summary.CompletedAt = rec.CompletedAt
+		}
+		if rec.Slots != nil && rec.Slots.AlgorithmType != nil {
+			summary.AlgorithmType = rec.Slots.AlgorithmType
+		}
+		if rec.Credits > 0 {
+			summary.CreditsConsumed = &rec.Credits
+		}
+		summaries = append(summaries, summary)
+	}
+
+	return &types.ProjectListResponse{
+		Projects:   summaries,
+		HasMore:    hasMore,
+		NextCursor: nextCursor,
+	}, nil
+}
+
+func (e *Engine) UpdateProject(req *types.UpdateProjectRequest) error {
+	return e.store.UpdateProjectMeta(req.GetProjectId(), req.Title, req.IsArchived)
+}
+
+func (e *Engine) DeleteProject(projectID string) error {
+	return e.store.DeleteProject(projectID)
+}
+
+func (e *Engine) GetMissingSlots(projectID string) (*types.SlotMissingResponse, error) {
+	rec, err := e.store.GetProject(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	var prompts []*types.SlotFillPrompt
+	if rec.Slots == nil || rec.Slots.AlgorithmType == nil || *rec.Slots.AlgorithmType == "" {
+		prompts = append(prompts, &types.SlotFillPrompt{
+			SlotName:    "algorithm_type",
+			Question:    "请选择算法类型",
+			Suggestions: []string{"Dijkstra", "BFS", "DFS", "A*", "QuickSort", "MergeSort"},
+		})
+	}
+	if rec.Slots == nil || rec.Slots.DataChannelCount == nil {
+		prompts = append(prompts, &types.SlotFillPrompt{
+			SlotName: "data_channel_count",
+			Question: "请输入数据通道数量 (1-50)",
+		})
+	}
+	if rec.Slots == nil || rec.Slots.ProcessingStageCount == nil {
+		prompts = append(prompts, &types.SlotFillPrompt{
+			SlotName: "processing_stage_count",
+			Question: "请输入处理阶段数量 (2-30)",
+		})
+	}
+	if len(prompts) > 3 {
+		prompts = prompts[:3]
+	}
+
+	return &types.SlotMissingResponse{
+		ProjectId:    projectID,
+		MissingSlots: prompts,
+	}, nil
+}
+
+func (e *Engine) SubmitSlots(req *types.SlotSubmitRequest) (*types.SlotMissingResponse, error) {
+	rec, err := e.store.GetProject(req.GetProjectId())
+	if err != nil {
+		return nil, err
+	}
+
+	if rec.Slots == nil {
+		rec.Slots = &types.ProjectSlots{}
+	}
+	for k, v := range req.GetAnswers() {
+		switch k {
+		case "algorithm_type":
+			if v != "" {
+				rec.Slots.AlgorithmType = &v
+			}
+		case "data_channel_count":
+			var n int32
+			if _, parseErr := fmt.Sscanf(v, "%d", &n); parseErr == nil && n >= 1 && n <= 50 {
+				rec.Slots.DataChannelCount = &n
+			}
+		case "processing_stage_count":
+			var n int32
+			if _, parseErr := fmt.Sscanf(v, "%d", &n); parseErr == nil && n >= 2 && n <= 30 {
+				rec.Slots.ProcessingStageCount = &n
+			}
+		case "layout_strategy":
+			if v != "" {
+				rec.Slots.LayoutStrategy = &v
+			}
+		case "start_node":
+			if v != "" {
+				rec.Slots.StartNode = &v
+			}
+		case "end_node":
+			if v != "" {
+				rec.Slots.EndNode = &v
+			}
+		case "visual_theme":
+			if v != "" {
+				rec.Slots.VisualTheme = &v
+			}
+		case "animation_speed_ms":
+			var n int32
+			if _, parseErr := fmt.Sscanf(v, "%d", &n); parseErr == nil && n >= 200 && n <= 3000 {
+				rec.Slots.AnimationSpeedMs = &n
+			}
+		}
+	}
+
+	if err := e.store.UpdateSlots(req.GetProjectId(), rec.Slots); err != nil {
+		return nil, err
+	}
+
+	return e.GetMissingSlots(req.GetProjectId())
+}
+
+func (e *Engine) ListVersions(projectID string) (*types.VersionListResponse, error) {
+	versions, curVer, err := e.store.ListVersions(projectID)
+	if err != nil {
+		return nil, err
+	}
+	if versions == nil {
+		versions = []*types.VersionEntry{}
+	}
+
+	return &types.VersionListResponse{
+		ProjectId:      projectID,
+		CurrentVersion: curVer,
+		Versions:       versions,
+	}, nil
+}
+
+func (e *Engine) RollbackVersion(req *types.RollbackRequest) (*types.RollbackResponse, error) {
+	projectID := req.GetProjectId()
+	targetVer := req.GetTargetVersion()
+
+	versions, curVer, err := e.store.ListVersions(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	targetExists := false
+	for _, ver := range versions {
+		if ver.VersionTag == targetVer {
+			targetExists = true
+			break
+		}
+	}
+	if !targetExists {
+		return nil, fmt.Errorf("target version not found: %s", targetVer)
+	}
+
+	if err := e.store.UpdateCurVersion(projectID, targetVer); err != nil {
+		return nil, err
+	}
+
+	return &types.RollbackResponse{
+		ProjectId:   projectID,
+		FromVersion: curVer,
+		ToVersion:   targetVer,
+		Status:      "rolled_back",
+	}, nil
+}
+
+func (e *Engine) GetVersionCode(projectID, versionID string) (*types.CodeContentResponse, error) {
+	rec, err := e.store.GetVersionCode(versionID)
+
+	var code, tag string
+	var createdAt int64
+	if err == nil && rec != nil {
+		code = rec.CodeContent
+		tag = rec.VersionTag
+		createdAt = rec.CreatedAt
+	} else {
+		code = "<html><body><h1>D3.js 可视化代码</h1><p>版本 " + versionID + "</p></body></html>"
+		tag = "unknown"
+		createdAt = time.Now().Unix()
+	}
+
+	return &types.CodeContentResponse{
+		ProjectId:  projectID,
+		VersionId:   versionID,
+		VersionTag:  tag,
+		CodeContent: code,
+		CreatedAt:   createdAt,
+	}, nil
+}
+
+func (e *Engine) GetConversation(projectID, cursor string) (*types.ConversationListResponse, error) {
+	_, err := e.store.GetProject(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	msgs, hasMore, nextCursor, err := e.store.ListConversations(projectID, cursor, 20)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.ConversationListResponse{
+		ProjectId:  projectID,
+		Messages:   msgs,
+		HasMore:    hasMore,
+		NextCursor: nextCursor,
+	}, nil
+}
+
+func (e *Engine) GetUserProfile() *types.UserInfo {
+	return &types.UserInfo{
+		UserId:         "user_001",
+		Email:          "demo@btoms.local",
+		DisplayName:    stringPtr("演示用户"),
+		AvatarUrl:      stringPtr(""),
+		CreditsBalance: 1000,
+		CreatedAt:      time.Now().Unix(),
+	}
+}
+
+func (e *Engine) GetBYOKConfig() (*types.BYOKConfig, error) {
+	return e.store.GetBYOKConfig()
+}
+
+func (e *Engine) UpdateBYOKConfig(config *types.BYOKConfig) error {
+	return e.store.SaveBYOKConfig(config)
+}
+
+func (e *Engine) ValidateAPIKey(req *types.ValidateAPIKeyRequest) *types.ValidateAPIKeyResponse {
+	key := req.GetApiKey()
+	provider := req.GetProvider()
+	if key == "" || len(key) < 8 {
+		return &types.ValidateAPIKeyResponse{
+			Valid:        false,
+			Provider:     &provider,
+			ErrorCode:    stringPtr("invalid_api_key"),
+			ErrorMessage: stringPtr("API Key 格式不正确"),
+		}
+	}
+	return &types.ValidateAPIKeyResponse{
+		Valid:    true,
+		Provider: &provider,
+		Model:    stringPtr("gpt-4o"),
+	}
+}
+
+func (e *Engine) GetTokenUsage() *types.TokenUsageReport {
+	totalTokens, projectCount, err := e.store.GetTokenUsage()
+	if err != nil {
+		totalTokens = 0
+		projectCount = 0
+	}
+
+	return &types.TokenUsageReport{
+		TotalTokens:   totalTokens,
+		ProjectCount:  projectCount,
+		MonthlyTokens: int32Ptr(totalTokens),
+		MonthlyLimit:  stringPtr("unlimited"),
+	}
+}
+
+func int32Ptr(v int32) *int32 { return &v }

@@ -38,82 +38,82 @@ func (s *TtomsServiceImpl) CreateProject(ctx context.Context, req *types.CreateP
 
 // GetProject implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetProject(ctx context.Context, projectId string) (resp *types.ProjectDetail, err error) {
-	return
+	return s.engine.GetProject(projectId)
 }
 
 // ListProjects implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) ListProjects(ctx context.Context, req *types.ProjectListRequest) (resp *types.ProjectListResponse, err error) {
-	return
+	return s.engine.ListProjects(req)
 }
 
 // UpdateProject implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) UpdateProject(ctx context.Context, req *types.UpdateProjectRequest) (err error) {
-	return
+	return s.engine.UpdateProject(req)
 }
 
 // DeleteProject implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) DeleteProject(ctx context.Context, projectId string) (err error) {
-	return
+	return s.engine.DeleteProject(projectId)
 }
 
 // GetMissingSlots implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetMissingSlots(ctx context.Context, projectId string) (resp *types.SlotMissingResponse, err error) {
-	return
+	return s.engine.GetMissingSlots(projectId)
 }
 
 // SubmitSlots implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) SubmitSlots(ctx context.Context, req *types.SlotSubmitRequest) (resp *types.SlotMissingResponse, err error) {
-	return
+	return s.engine.SubmitSlots(req)
 }
 
 // ListVersions implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) ListVersions(ctx context.Context, projectId string) (resp *types.VersionListResponse, err error) {
-	return
+	return s.engine.ListVersions(projectId)
 }
 
 // RollbackVersion implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) RollbackVersion(ctx context.Context, req *types.RollbackRequest) (resp *types.RollbackResponse, err error) {
-	return
+	return s.engine.RollbackVersion(req)
 }
 
 // GetVersionCode implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetVersionCode(ctx context.Context, projectId string, versionId string) (resp *types.CodeContentResponse, err error) {
-	return
+	return s.engine.GetVersionCode(projectId, versionId)
 }
 
 // GetConversation implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetConversation(ctx context.Context, projectId string, cursor string) (resp *types.ConversationListResponse, err error) {
-	return
+	return s.engine.GetConversation(projectId, cursor)
 }
 
 // GetUserProfile implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetUserProfile(ctx context.Context) (resp *types.UserInfo, err error) {
-	return
+	return s.engine.GetUserProfile(), nil
 }
 
 // GetBYOKConfig implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetBYOKConfig(ctx context.Context) (resp *types.BYOKConfig, err error) {
-	return
+	return s.engine.GetBYOKConfig()
 }
 
 // UpdateBYOKConfig implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) UpdateBYOKConfig(ctx context.Context, config *types.BYOKConfig) (err error) {
-	return
+	return s.engine.UpdateBYOKConfig(config)
 }
 
 // ValidateAPIKey implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) ValidateAPIKey(ctx context.Context, req *types.ValidateAPIKeyRequest) (resp *types.ValidateAPIKeyResponse, err error) {
-	return
+	return s.engine.ValidateAPIKey(req), nil
 }
 
 // GetTokenUsage implements the TtomsServiceImpl interface.
 func (s *TtomsServiceImpl) GetTokenUsage(ctx context.Context) (resp *types.TokenUsageReport, err error) {
-	return
+	return s.engine.GetTokenUsage(), nil
 }
 
 // handleSSE 处理 HTTP SSE 连接，转发 Engine 的流水线事件
 func (s *TtomsServiceImpl) handleSSE(w http.ResponseWriter, r *http.Request) {
-	projectID := extractProjectID(r.URL.Path)
+	projectID := r.PathValue("id")
 	if projectID == "" {
 		http.Error(w, "missing project_id", http.StatusBadRequest)
 		return
@@ -167,19 +167,4 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, eventType engine.Stag
 		return
 	}
 	flusher.Flush()
-}
-
-func extractProjectID(path string) string {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	for i, p := range parts {
-		if p == "stream" && i > 0 {
-			return parts[i-1]
-		}
-	}
-	for _, p := range parts {
-		if len(p) == 36 && strings.Count(p, "-") == 4 {
-			return p
-		}
-	}
-	return ""
 }
